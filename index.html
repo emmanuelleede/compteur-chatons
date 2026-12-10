@@ -78,6 +78,10 @@
     .filter-tabs { display:flex; gap:6px; flex-wrap:wrap; }
     .filter-tab { padding:6px 12px; font-size:0.82rem; border-radius:999px; background:#f2efe9; color:var(--muted); }
     .filter-tab.active { background:#2b2927; color:#ffffff; }
+    .archive-list { list-style:none; display:flex; flex-direction:column; gap:8px; max-height:220px; overflow-y:auto; margin-bottom:14px; }
+    .archive-item { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; background:#faf8f5; border:1px solid var(--border); border-radius:12px; font-size:0.86rem; }
+    .archive-info { display:flex; flex-direction:column; gap:2px; }
+    .archive-meta { font-size:0.76rem; color:var(--muted); }
     .history-list { list-style:none; display:flex; flex-direction:column; gap:8px; max-height:300px; overflow-y:auto; }
     .history-item { display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:#faf8f5; border-radius:14px; font-size:0.9rem; gap:10px; }
     .history-left { display:flex; flex-direction:column; gap:2px; }
@@ -140,8 +144,10 @@
         <button class="btn-secondary" id="undoBtn" disabled>↩️ Annuler</button>
         <button class="btn-secondary" id="showerBtn">🛁 Retard bain</button>
         <button class="btn-secondary" id="baremeBtn">📊 Rangs & Barème</button>
-        <button class="btn-secondary" id="fileSyncBtn" title="Choisir un fichier .json (ex: dans Google Drive) pour la sauvegarde automatique">💾 Sauvegarde fichier</button>
+        <button class="btn-secondary" id="fileSyncBtn" title="Exporter ou lier un fichier de sauvegarde .json">💾 Sauvegarde fichier</button>
         <button class="btn-secondary" id="restoreFileBtn" title="Restaurer les données depuis un fichier de sauvegarde .json">📂 Restaurer</button>
+        <button class="btn-secondary" id="archivesBtn" title="Restaurer une sauvegarde automatique locale ou cloud">🕰️ Archives</button>
+        <input type="file" id="hiddenJsonInput" accept=".json,application/json" style="display:none" />
         <button class="btn-secondary" id="linksBtn">🔗 Liens Enfants</button>
         <button class="btn-primary" id="settingsBtn">⚙️ Taux & Couleurs</button>
       </div>
@@ -155,6 +161,24 @@
       </div>
       <ul class="history-list" id="historyList"></ul>
     </section>
+  </div>
+
+  <div class="modal-backdrop" id="archivesModal">
+    <div class="modal" style="max-width:560px;">
+      <h3>🕰️ Sauvegardes automatiques</h3>
+      <p style="font-size:0.86rem; color:var(--muted); margin-bottom:12px;">
+        L'application conserve automatiquement les <strong>15 dernières versions non vides</strong> sur cet appareil ainsi qu'une <strong>copie quotidienne dans Firebase</strong>.
+      </p>
+      <div class="sub-heading">📱 Historique local de cet appareil (15 max)</div>
+      <ul class="archive-list" id="localArchivesList"></ul>
+      <div class="sub-heading">☁️ Sauvegardes quotidiennes Firebase</div>
+      <ul class="archive-list" id="cloudArchivesList">
+        <li class="empty-state">Chargement des sauvegardes cloud...</li>
+      </ul>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" onclick="closeModal('archivesModal')">Fermer</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal-backdrop" id="reasonModal">
@@ -291,7 +315,7 @@
 
   <script type="module">
     import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { initializeFirestore, getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import { initializeFirestore, getFirestore, doc, setDoc, getDocs, collection, query, orderBy, limit, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const LEVELS = [
       { id: "vert", name: "Vert", color: "#22c55e", defaultRate: 0.05 },
@@ -326,6 +350,8 @@
     };
 
     const STORAGE_KEY = "compteur_chatons_state_v1";
+    const BACKUP_RING_KEY = "compteur_chatons_ring_v1";
+    const LAST_CLOUD_BACKUP_SIG_KEY = "compteur_chatons_cloud_backup_sig_v1";
     const FIREBASE_CFG_KEY = "compteur_chatons_firebase_cfg_v1";
     const EMBEDDED_FIREBASE_CONFIG = {
       apiKey: "AIzaSyDq09B54rsUDke1hk2GjgP6np6z_FfcyJo",
@@ -425,8 +451,9 @@
       btn.classList.remove("btn-secondary", "btn-file-ok", "btn-file-warn");
       if (!("showSaveFilePicker" in window)) {
         btn.classList.add("btn-secondary");
-        btn.textContent = "💾 Sauvegarde non supportée";
-        btn.disabled = true;
+        btn.textContent = "💾 Exporter (.json)";
+        btn.disabled = false;
+        btn.title = "Télécharger une copie de sauvegarde .json sur cet appareil";
         showFileBanner("");
         return;
       }
@@ -500,8 +527,30 @@
       updateFileSyncButtonUI();
     }
 
+    function downloadJsonBackupFile(st) {
+      const payload = {
+        app: "Compteur de Chatons",
+        updatedAt: new Date().toISOString(),
+        data: st
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const day = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = "chatons-sauvegarde-" + day + ".json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    }
+
     document.getElementById("fileSyncBtn").onclick = async () => {
-      if (lockedKidId || !("showSaveFilePicker" in window)) return;
+      if (lockedKidId) return;
+      if (!("showSaveFilePicker" in window)) {
+        downloadJsonBackupFile(state);
+        return;
+      }
       try {
         if (backupFileHandle && backupFilePermState === "prompt") {
           const perm = await backupFileHandle.requestPermission({ mode: "readwrite" });
@@ -563,7 +612,9 @@
             }
           }
         } else {
-          alert("Utilise un navigateur Chrome ou Edge récent pour restaurer un fichier.");
+          const inp = document.getElementById("hiddenJsonInput");
+          inp.value = "";
+          inp.click();
           return;
         }
         const parsed = JSON.parse(rawText);
@@ -581,6 +632,28 @@
         if (err && err.name !== "AbortError") {
           showFileBanner("⚠️ Erreur lors de la restauration du fichier : " + (err.message || "fichier illisible"));
         }
+      }
+    };
+
+    document.getElementById("hiddenJsonInput").onchange = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const rawText = await file.text();
+        const parsed = JSON.parse(rawText);
+        const extracted = (parsed && parsed.data && typeof parsed.data === "object") ? parsed.data : parsed;
+        if (!extracted || !Array.isArray(extracted.kids)) {
+          alert("Ce fichier ne semble pas être une sauvegarde valide du Compteur de Chatons.");
+          return;
+        }
+        if (!confirm("Remplacer les données actuelles par celles du fichier de sauvegarde ?")) return;
+        const prev = JSON.parse(JSON.stringify(state));
+        state = normalizeState(extracted);
+        state.updatedAt = Date.now();
+        persistState(true, prev, { allowEmptyWrite: true, backupLabel: "Restauration fichier" });
+        alert("Sauvegarde restaurée avec succès !");
+      } catch (err) {
+        showFileBanner("⚠️ Erreur lors de la lecture du fichier : " + (err.message || "fichier illisible"));
       }
     };
 
@@ -626,9 +699,51 @@
       );
     }
 
+    function isStateEmpty(st) {
+      if (!st || typeof st !== "object") return true;
+      const totalKittens = Array.isArray(st.kids)
+        ? st.kids.reduce((sum, k) => sum + Math.abs(parseInt(k.kittens, 10) || 0), 0)
+        : 0;
+      const hasHistory = Array.isArray(st.history) && st.history.length > 0;
+      return totalKittens === 0 && !hasHistory;
+    }
+
+    function getStateSummaryText(st) {
+      if (!st || !Array.isArray(st.kids)) return "";
+      const scores = st.kids.map(k => k.name + " : " + (parseInt(k.kittens, 10) || 0)).join(" • ");
+      const histCount = Array.isArray(st.history) ? st.history.length : 0;
+      return scores + " (" + histCount + " ligne" + (histCount > 1 ? "s" : "") + " d'historique)";
+    }
+
+    function getLocalBackupRing() {
+      try {
+        const raw = localStorage.getItem(BACKUP_RING_KEY);
+        const arr = JSON.parse(raw || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveToLocalBackupRing(st, label = "Auto") {
+      if (isStateEmpty(st)) return;
+      try {
+        const ring = getLocalBackupRing();
+        const sig = JSON.stringify({ kids: st.kids.map(k => ({ id: k.id, kittens: k.kittens, level: k.level })), histLen: (st.history || []).length, firstHist: (st.history && st.history[0]) ? st.history[0].id || st.history[0].date : "" });
+        if (ring.length > 0 && ring[0].sig === sig) return;
+        ring.unshift({
+          savedAt: Date.now(),
+          label: label,
+          sig: sig,
+          data: JSON.parse(JSON.stringify(st))
+        });
+        localStorage.setItem(BACKUP_RING_KEY, JSON.stringify(ring.slice(0, 15)));
+      } catch (e) {}
+    }
+
     function createDefaultState() {
       return {
-        updatedAt: Date.now(),
+        updatedAt: 0,
         kids: [
           { id: "kid_lucas", name: "Lucas", kittens: 0, level: "vert", themeAccent: "#22c55e", themeBorder: "#86efac", themeSoft: "#f0fdf4" },
           { id: "kid_manon", name: "Manon", kittens: 0, level: "vert", themeAccent: "#ec4899", themeBorder: "#f9a8d4", themeSoft: "#fdf2f8" },
@@ -699,7 +814,7 @@
       if (!raw || typeof raw !== "object") return def;
       const kids = Array.isArray(raw.kids) && raw.kids.length === 3 ? raw.kids : def.kids;
       const rawTs = typeof raw.updatedAt === "number" ? raw.updatedAt : Date.parse(raw.updatedAt || "");
-      const updatedAt = (!isNaN(rawTs) && rawTs > 0) ? rawTs : Date.now();
+      const updatedAt = (!isNaN(rawTs) && rawTs > 0) ? rawTs : 0;
       return {
         updatedAt: updatedAt,
         kids: kids.map((k, idx) => {
@@ -749,7 +864,7 @@
     })();
     let lockedKidId = resolveLockedKidId(rawEnfantParam, state.kids);
     let undoStack = [], historyFilter = lockedKidId || "all", activeReasonKidId = null, selectedStars = 1;
-    let dbRef = null, unsubscribeCloud = null, cloudEnabled = false, isApplyingCloud = false, pendingCloudWrite = false;
+    let dbInstance = null, dbRef = null, unsubscribeCloud = null, cloudEnabled = false, isApplyingCloud = false, pendingCloudWrite = false;
 
     function setSyncStatus(mode, text) {
       const badge = document.getElementById("syncBadge");
@@ -786,13 +901,41 @@
       return normalizeState(Object.assign({}, raw, { baremeGrid: grid }));
     }
 
-    async function writeCloudState(nextState) {
+    function getTodayDateKey() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return y + "-" + m + "-" + day;
+    }
+
+    async function writeDailyCloudBackup(nextState) {
+      if (!cloudEnabled || !dbInstance || lockedKidId || isStateEmpty(nextState)) return;
+      try {
+        const dayKey = getTodayDateKey();
+        const sig = dayKey + ":" + JSON.stringify(nextState.kids.map(k => k.kittens)) + ":" + (nextState.history || []).length;
+        if (localStorage.getItem(LAST_CLOUD_BACKUP_SIG_KEY) === sig) return;
+        const backupRef = doc(dbInstance, "compteur_chatons_backups", dayKey);
+        await setDoc(backupRef, {
+          dateKey: dayKey,
+          savedAt: Date.now(),
+          payload: toFirestorePayload(nextState)
+        });
+        localStorage.setItem(LAST_CLOUD_BACKUP_SIG_KEY, sig);
+      } catch (e) {}
+    }
+
+    async function writeCloudState(nextState, allowEmptyWrite = false) {
       if (!cloudEnabled || !dbRef || isApplyingCloud) return;
+      if (isStateEmpty(nextState) && !allowEmptyWrite) {
+        return;
+      }
       pendingCloudWrite = true;
       try {
         await setDoc(dbRef, toFirestorePayload(nextState));
         pendingCloudWrite = false;
         setSyncStatus("online", "Synchronisé (Firestore)");
+        writeDailyCloudBackup(nextState);
       } catch (err) {
         pendingCloudWrite = false;
         const msg = (err && err.message) ? String(err.message) : "Erreur synchro cloud";
@@ -800,15 +943,16 @@
       }
     }
 
-    function persistState(pushUndo = true, prevSnapshot = null) {
+    function persistState(pushUndo = true, prevSnapshot = null, opts = {}) {
       state.updatedAt = Date.now();
       if (pushUndo && prevSnapshot) {
         undoStack.push(prevSnapshot);
         if (undoStack.length > 20) undoStack.shift();
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      saveToLocalBackupRing(state, opts.backupLabel || "Modification");
       render();
-      writeCloudState(state);
+      writeCloudState(state, Boolean(opts.allowEmptyWrite));
       writeBackupToFile(state);
     }
 
@@ -834,6 +978,7 @@
           db = getFirestore(getApps()[0]);
         }
 
+        dbInstance = db;
         dbRef = doc(db, "compteur_chatons", "famille");
         cloudEnabled = true;
         setSyncStatus("local", "Connexion Firestore...");
@@ -842,15 +987,18 @@
           dbRef,
           async (docSnap) => {
             if (!docSnap.exists()) {
-              if (!docSnap.metadata.fromCache) {
+              if (!docSnap.metadata.fromCache && !isStateEmpty(state)) {
                 try {
                   await setDoc(dbRef, toFirestorePayload(state));
                   setSyncStatus("online", "Synchronisé (Firestore)");
+                  writeDailyCloudBackup(state);
                 } catch (writeErr) {
                   const wCode = (writeErr && writeErr.code) ? String(writeErr.code) : "";
                   const wMsg = (writeErr && writeErr.message) ? String(writeErr.message) : "erreur";
                   setSyncStatus("error", "Ecriture : " + (wCode || wMsg).slice(0, 60));
                 }
+              } else {
+                setSyncStatus("online", "Connecté (en attente de données)");
               }
               return;
             }
@@ -860,22 +1008,30 @@
             const localTs = state.updatedAt || 0;
             const remoteTs = remoteState.updatedAt || 0;
 
+            if (isStateEmpty(remoteState) && !isStateEmpty(state)) {
+              setSyncStatus("error", "Cloud vide bloqué — restauration locale");
+              await writeCloudState(state, false);
+              return;
+            }
+
             if (docSnap.metadata.fromCache && localTs > remoteTs) {
               return;
             }
 
-            if (remoteTs < localTs) {
-              await writeCloudState(state);
+            if (remoteTs < localTs && !isStateEmpty(state)) {
+              await writeCloudState(state, false);
               return;
             }
 
             isApplyingCloud = true;
             state = remoteState;
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            saveToLocalBackupRing(state, "Synchro Cloud");
             lockedKidId = resolveLockedKidId(rawEnfantParam, state.kids);
             render();
             writeBackupToFile(state);
             setSyncStatus("online", docSnap.metadata.fromCache ? "Cache local (hors ligne)" : "Synchronisé (Firestore)");
+            writeDailyCloudBackup(state);
             isApplyingCloud = false;
           },
           (err) => {
@@ -1276,8 +1432,9 @@
     document.getElementById("resetAllBtn").onclick = () => {
       if (!confirm("Remettre les compteurs de Lucas, Manon et Jules à zéro et effacer l'historique ?")) return;
       const prev = JSON.parse(JSON.stringify(state));
+      saveToLocalBackupRing(prev, "Avant remise à zéro");
       state = createDefaultState();
-      persistState(true, prev);
+      persistState(true, prev, { allowEmptyWrite: true });
       closeModal("settingsModal");
     };
 
@@ -1367,6 +1524,100 @@
         return '<li class="history-item"><div class="history-left"><strong>' + escapeHtml(titleTxt) + '</strong><span class="history-meta">' + escapeHtml(h.date || "") + '</span></div><span class="delta-badge ' + cls + '">' + escapeHtml(badgeTxt) + '</span></li>';
       }).join("");
     }
+
+    function applyRestoredSnapshot(snapshotState, sourceLabel) {
+      if (!confirm("Restaurer cette sauvegarde (" + sourceLabel + ") et remplacer les compteurs actuels ?")) return;
+      const prev = JSON.parse(JSON.stringify(state));
+      state = normalizeState(snapshotState);
+      state.updatedAt = Date.now();
+      persistState(true, prev, { allowEmptyWrite: true, backupLabel: "Restauration (" + sourceLabel + ")" });
+      closeModal("archivesModal");
+      alert("Sauvegarde restaurée avec succès !");
+    }
+
+    document.getElementById("archivesBtn").onclick = async () => {
+      if (lockedKidId) return;
+      const localList = document.getElementById("localArchivesList");
+      const cloudList = document.getElementById("cloudArchivesList");
+      const ring = getLocalBackupRing();
+      localList.innerHTML = "";
+      if (!ring.length) {
+        localList.innerHTML = '<li class="empty-state">Aucune archive locale enregistrée pour le moment.</li>';
+      } else {
+        ring.forEach((item) => {
+          const li = document.createElement("li");
+          li.className = "archive-item";
+          const info = document.createElement("div");
+          info.className = "archive-info";
+          const dt = new Date(item.savedAt || Date.now()).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+          const strong = document.createElement("strong");
+          strong.textContent = dt + " — " + (item.label || "Sauvegarde");
+          const meta = document.createElement("span");
+          meta.className = "archive-meta";
+          meta.textContent = getStateSummaryText(item.data);
+          info.appendChild(strong);
+          info.appendChild(meta);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn-secondary";
+          btn.style.padding = "6px 10px";
+          btn.style.fontSize = "0.8rem";
+          btn.textContent = "Restaurer";
+          btn.onclick = () => applyRestoredSnapshot(item.data, dt);
+
+          li.appendChild(info);
+          li.appendChild(btn);
+          localList.appendChild(li);
+        });
+      }
+
+      cloudList.innerHTML = '<li class="empty-state">Chargement des sauvegardes cloud...</li>';
+      document.getElementById("archivesModal").classList.add("open");
+
+      if (!cloudEnabled || !dbInstance) {
+        cloudList.innerHTML = '<li class="empty-state">Firebase non connecté.</li>';
+        return;
+      }
+      try {
+        const q = query(collection(dbInstance, "compteur_chatons_backups"), orderBy("savedAt", "desc"), limit(15));
+        const snap = await getDocs(q);
+        cloudList.innerHTML = "";
+        if (snap.empty) {
+          cloudList.innerHTML = '<li class="empty-state">Aucune sauvegarde quotidienne cloud pour le moment (elle se créera dès le prochain ajout).</li>';
+          return;
+        }
+        snap.forEach((docItem) => {
+          const d = docItem.data() || {};
+          const restored = fromFirestorePayload(d.payload || {});
+          const li = document.createElement("li");
+          li.className = "archive-item";
+          const info = document.createElement("div");
+          info.className = "archive-info";
+          const strong = document.createElement("strong");
+          strong.textContent = "Sauvegarde du " + (d.dateKey || docItem.id);
+          const meta = document.createElement("span");
+          meta.className = "archive-meta";
+          meta.textContent = getStateSummaryText(restored);
+          info.appendChild(strong);
+          info.appendChild(meta);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn-secondary";
+          btn.style.padding = "6px 10px";
+          btn.style.fontSize = "0.8rem";
+          btn.textContent = "Restaurer";
+          btn.onclick = () => applyRestoredSnapshot(restored, "Cloud " + (d.dateKey || docItem.id));
+
+          li.appendChild(info);
+          li.appendChild(btn);
+          cloudList.appendChild(li);
+        });
+      } catch (err) {
+        cloudList.innerHTML = '<li class="empty-state">Impossible de lire les archives cloud : ' + escapeHtml((err && err.message) || "erreur") + '</li>';
+      }
+    };
 
     render();
     initFileSyncHandle();

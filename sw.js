@@ -1,4 +1,4 @@
-const CACHE_NAME = 'compteur-chatons-v2';
+const CACHE_NAME = 'compteur-chatons-v3';
 const PRECACHE_URLS = [
   './',
   './index.html',
